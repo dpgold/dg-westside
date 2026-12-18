@@ -456,6 +456,74 @@
 
     .growth-positive { color: #6fcf8a !important; font-weight: 600; }
     .growth-negative { color: #f08060 !important; font-weight: 600; }
+
+    /* ── Pacific Palisades land panel (v1.4) ─────────────────────────────── */
+    .land-section {
+      width: 100%;
+      max-width: 860px;
+      margin-top: 40px;
+    }
+
+    .land-section h2 {
+      font-family: 'Playfair Display', serif;
+      font-size: 1.3rem;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    .land-stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin: 18px 0 20px;
+    }
+
+    .land-stat {
+      background: white;
+      border: 1.5px solid var(--sand);
+      border-top: 3px solid var(--c3);
+      border-radius: 4px;
+      padding: 14px 16px;
+    }
+
+    .land-stat .lbl {
+      display: block;
+      font-size: 0.62rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .land-stat .val {
+      display: block;
+      font-family: 'Playfair Display', serif;
+      font-size: 1.45rem;
+      font-weight: 700;
+      margin: 4px 0 2px;
+    }
+
+    .land-stat .sub {
+      display: block;
+      font-size: 0.66rem;
+      color: var(--muted);
+    }
+
+    .land-chart-wrap {
+      background: white;
+      border: 1.5px solid var(--sand);
+      border-radius: 4px;
+      padding: 16px;
+      margin-bottom: 20px;
+    }
+
+    .land-note {
+      font-size: 0.68rem;
+      color: var(--muted);
+      line-height: 1.65;
+      margin-top: 12px;
+    }
+
+    .land-note a { color: var(--accent); text-decoration: none; }
   </style>
 <script src="version.js"></script>
 </head>
@@ -507,6 +575,22 @@
     <tbody id="tableBody"></tbody>
     <tfoot><tr id="tableFoot"></tr></tfoot>
   </table>
+</div>
+
+<div class="land-section" id="landSection">
+  <h2>Pacific Palisades · Land Market</h2>
+  <p class="table-sub">Vacant lot sales after the Jan 2025 fire · Price per square foot of lot</p>
+  <div class="land-stats" id="landStats"></div>
+  <div class="land-chart-wrap">
+    <div style="position:relative; height:260px;"><canvas id="landChart"></canvas></div>
+  </div>
+  <table class="snapshot-table" id="landNbhdTable">
+    <thead><tr>
+      <th>Neighborhood</th><th>$ / lot sq ft</th><th>Trend (2026 YTD)</th>
+    </tr></thead>
+    <tbody id="landNbhdBody"></tbody>
+  </table>
+  <p class="land-note" id="landNote"></p>
 </div>
 
 <div style="width:100%; max-width:860px; margin-top:28px; background:white; border:1.5px solid #e8dfc9; border-left:4px solid #c1440e; border-radius:4px; padding:20px 24px; box-sizing:border-box;">
@@ -1178,6 +1262,137 @@
     d.setMonth(d.getMonth() - months);
     return d.toISOString().slice(0, 10);
   }
+</script>
+<script>
+  // ── Pacific Palisades land panel (v1.4) ─────────────────────────────────────
+  //
+  // Zillow publishes no lot-price series, so these figures are entered by hand
+  // from local market reports. To update: add a row to LAND_QUARTERS (or edit
+  // LAND_NBHDS / LAND_BENCHMARK), change LAND_UPDATED, and bump version.js.
+  // Everything on the panel is computed from these four constants.
+
+  const LAND_UPDATED = 'Dec 18, 2026';
+
+  // Average sale price per square foot of lot, all Palisades lots sold.
+  // Source: Paul Salazar Group analysis (Sep 2026). The report gives the
+  // figures in order but not their quarter labels; labels below assume the
+  // series runs from the first weeks after sales resumed (Feb 12, 2025).
+  const LAND_QUARTERS = [
+    { q: 'Feb–Mar 2025', v: 363, note: 'first 7 weeks after sales resumed' },
+    { q: 'Q2 2025',      v: 279 },
+    { q: 'Q3 2025',      v: 262 },
+    { q: 'Q4 2025',      v: 252 },
+    { q: 'Q1 2026',      v: 241 },
+    { q: 'Q2 2026',      v: 242 },
+    { q: 'Q3 2026',      v: 272, note: '31 sales' },
+  ];
+
+  // Neighborhood $/lot sq ft and 2026 trend. Source: Paul Salazar Group (Sep 2026).
+  const LAND_NBHDS = [
+    { name: 'Huntington Palisades', v: 434,  trend: -4   },
+    { name: 'Via Mesa Bluffs',      v: 325,  trend: 6.5  },
+    { name: 'Alphabet Streets',     v: 292,  trend: 8    },
+    { name: 'Palisades Highlands',  v: 122,  trend: 0    },
+    { name: 'El Medio',             v: null, trend: -22  },
+  ];
+
+  // A standard 50×130 (6,500 sq ft) Alphabet Streets lot.
+  // Source: Anthony Marguleas via WestsideToday (Oct 30, 2026).
+  const LAND_BENCHMARK = { prefire: 3100000, low: 2000000, now: 2300000, asOf: 'Oct 2026' };
+
+  (function buildLandPanel() {
+    const fmtM = v => '$' + (v / 1e6).toFixed(v % 1e6 === 0 ? 1 : 2).replace(/\.?0+$/, '') + 'M';
+    const pct = (a, b) => ((a - b) / b) * 100;
+    const sgn = p => (p >= 0 ? '+' : '−') + Math.abs(p).toFixed(0) + '%';
+
+    const latest = LAND_QUARTERS[LAND_QUARTERS.length - 1];
+    const low = LAND_QUARTERS.reduce((m, r) => (r.v < m.v ? r : m));
+    const first = LAND_QUARTERS[0];
+
+    // ---- Stat cards ----
+    const cards = [
+      { lbl: 'Latest quarter', val: '$' + latest.v + ' / sq ft',
+        sub: latest.q + (latest.note ? ' · ' + latest.note : '') },
+      { lbl: 'Off the low', val: sgn(pct(latest.v, low.v)),
+        sub: 'vs $' + low.v + ' in ' + low.q },
+      { lbl: 'Vs early post-fire', val: sgn(pct(latest.v, first.v)),
+        sub: 'vs $' + first.v + ' in ' + first.q },
+      { lbl: 'Benchmark lot · 6,500 sq ft', val: fmtM(LAND_BENCHMARK.now),
+        sub: 'Pre-fire ' + fmtM(LAND_BENCHMARK.prefire) + ' · low ' + fmtM(LAND_BENCHMARK.low) +
+             ' · ' + LAND_BENCHMARK.asOf },
+    ];
+    const statsEl = document.getElementById('landStats');
+    cards.forEach(c => {
+      const d = document.createElement('div');
+      d.className = 'land-stat';
+      d.innerHTML = `<span class="lbl">${c.lbl}</span><span class="val">${c.val}</span><span class="sub">${c.sub}</span>`;
+      statsEl.appendChild(d);
+    });
+
+    // ---- Quarterly chart ----
+    new Chart(document.getElementById('landChart'), {
+      type: 'bar',
+      data: {
+        labels: LAND_QUARTERS.map(r => r.q),
+        datasets: [{
+          label: '$ per lot sq ft',
+          data: LAND_QUARTERS.map(r => r.v),
+          backgroundColor: LAND_QUARTERS.map((r, i) =>
+            i === LAND_QUARTERS.length - 1 ? '#4a7c59' : 'rgba(74,124,89,0.45)'),
+          borderRadius: 3,
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: ctx => {
+                const r = LAND_QUARTERS[ctx.dataIndex];
+                return '$' + r.v + ' / lot sq ft' + (r.note ? ' (' + r.note + ')' : '');
+              },
+            },
+          },
+        },
+        scales: {
+          y: {
+            beginAtZero: true,
+            ticks: { callback: v => '$' + v, font: { family: 'DM Mono', size: 10 } },
+            grid: { color: '#efe9dc' },
+          },
+          x: { ticks: { font: { family: 'DM Mono', size: 10 } }, grid: { display: false } },
+        },
+      },
+    });
+
+    // ---- Neighborhood table ----
+    const body = document.getElementById('landNbhdBody');
+    LAND_NBHDS.forEach(n => {
+      const tr = document.createElement('tr');
+      const t = n.trend;
+      const cls = t > 0 ? 'growth-positive' : t < 0 ? 'growth-negative' : '';
+      tr.innerHTML =
+        `<td>${n.name}</td>` +
+        `<td>${n.v == null ? '—' : '$' + n.v}</td>` +
+        `<td class="${cls}" style="${cls ? 'color:' + (t > 0 ? '#2f8a4a' : '#c1440e') + ' !important' : ''}">` +
+        (t === 0 ? 'Flat' : (t > 0 ? '+' : '−') + Math.abs(t) + '%') + `</td>`;
+      body.appendChild(tr);
+    });
+
+    // ---- Sources and caveats ----
+    document.getElementById('landNote').innerHTML =
+      'Figures entered by hand; last updated ' + LAND_UPDATED + '. ' +
+      'Quarterly and neighborhood $/lot sq ft: ' +
+      '<a href="https://www.paulsalazargroup.com/insights/pacific-palisades-real-estate-2026-home-values-land-prices-amp-what-properties-are-really-worth-after-the-fire" target="_blank">Paul Salazar Group</a> (Sep 2026); ' +
+      'quarter labels are inferred from the order of the figures. ' +
+      'Benchmark lot: Anthony Marguleas via ' +
+      '<a href="https://westsidetoday.com/2026/10/30/pacific-palisades-housing-market-update-rebuild-pace-land-values-and-sales-two-years-post-fire/" target="_blank">WestsideToday</a> (Oct 2026), ' +
+      'which puts the market bottom in Aug–Sep 2025, earlier than the quarterly series shows. ' +
+      'Sources measure different samples, so compare trends, not exact levels. ' +
+      'The Zillow index above estimates values of standing homes and does not capture lot sales.';
+  })();
 </script>
 </body>
 </html>
